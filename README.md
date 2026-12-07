@@ -14,7 +14,20 @@ This repository builds directly on — and is designed to feed seamlessly into �
 - **BWA aligner:** Li H (2013). *Aligning sequence reads, clone sequences and assembly contigs with BWA-MEM.* arXiv:1303.3997.
 - **Curated mycobacteriophage host-factor biology:** Wetzel et al. (2023) *Nat Microbiol*, Dulberger et al. (2023) *Nat Microbiol*, Malmsheimer et al. (2024) *mBio*, Foubert et al. (2026) *mBio*, Guerrero-Bustamante et al. (2026) *mBio*.
 
-`fast_tpp` strictly reproduces TPP's Sassetti/Himar1 trimming, UMI extraction, SAM filtering, and TA-site template deduplication rules, outputting standard `.wig`, `.counts`, and `.tn_stats` files for downstream statistical analysis with official `transit` (`resampling`, `utest`, `pathway_enrichment`).
+`fast_tpp` reproduces TPP's Sassetti/Himar1 trimming, UMI extraction, SAM filtering, and TA-site
+template deduplication rules, outputting standard `.wig`, `.counts`, and `.tn_stats` files for
+downstream statistical analysis with official `transit` (`resampling`, `utest`, `pathway_enrichment`).
+
+> **Match `--mm` to the `tpp` run you are comparing against.** Parity holds at equal mismatch
+> tolerance. It does *not* hold at each tool's own default: `fast_tpp` defaults to `--mm 1`
+> (upstream's `initialize_globals` default), whereas `tpp -protocol Sassetti` calls
+> `set_sassetti_defaults`, which sets `mm1 = 100`. At 100, upstream's `mmfind1` mismatch scan
+> returns index 0 for any query it cannot match exactly, so the `const1` anchor effectively
+> disappears and only `const2` must match exactly. Measured on 60,000 real read pairs, that moves
+> the R2 barcode pass rate from 21.5% to 48.8% of trimmed reads, and trims 4.7% of reads at
+> offset 0 with no prefix actually present. Pass `--mm 100` to `fast_tpp` to reproduce the
+> protocol-default behaviour, or `-mismatches 1` to `tpp` to reproduce the table below.
+> See [`docs/R2_UMI_RECOVERY.md`](docs/R2_UMI_RECOVERY.md#parity-with-upstream-tpp).
 
 ---
 
@@ -34,11 +47,13 @@ Original Python TPP was engineered for HiSeq/NextSeq datasets of ~5–20 million
 
 ### Validated Parity & Benchmark (200,000 Real *M. abscessus* ATCC 19977 Read Pairs)
 
-Head-to-head validation against official TRANSIT v3.3.20 `tpp` (`-protocol Sassetti -bwa-alg mem -flags "-t 16"`):
+Head-to-head validation against official TRANSIT v3.3.20 `tpp`
+(`-protocol Sassetti -bwa-alg mem -flags "-t 16"`, with `mm1 = 1` on both sides; see the note above
+on the protocol default):
 
 | Metric | Official Python `tpp` | Streaming C++ `fast_tpp` |
 | :--- | :---: | :---: |
-| **Exact-match TA sites** | Reference baseline | **91,240 / 91,240 (100.0000%)** |
+| **TA sites compared (all rows, counts equal)** | Reference baseline | **91,240 / 91,240 (100.0000%)** |
 | **Max absolute count difference** | — | **0** (Pearson *r* = **1.000000**) |
 | **Trimmed / Mapped / Unique Templates** | 174,046 / 49,920 / 45,867 | 174,046 / 49,920 / 45,867 |
 | **Wall time (200k pairs)** | 18.95 s (pre-unzipped FASTQ) | **1.41 s** (direct from `.fastq.gz`) |

@@ -127,3 +127,35 @@ not of the software.
 
 Request a staggered or variable-length R2 adapter, or a PhiX spike-in, so the first R2 cycles are
 not monotemplate. R1 already has the staggered Himar1 terminus, which is exactly why R1 is clean.
+
+## Parity with upstream TPP
+
+Diffed against `mad-lab/transit` `src/pytpp/tpp_tools.py` (commit of 2026-12-06): `mmfind1`,
+`extract_staggered`, `extract_reads`, `extract_barcodes`, `template_counts`, `samcode`,
+`initialize_globals` and `set_sassetti_defaults`.
+
+Faithfully reproduced, quirks included:
+
+- `mmfind1`: exact-match shortcut over `0..n-m` inclusive, then a mismatch scan over `0..n-m-1`
+  exclusive. The asymmetry is upstream's and is preserved.
+- `extract_staggered`: prefix window test `a >= P and a <= Q`, `ADAPTER2` truncation,
+  `gend - gstart < minReadLen` rejection.
+- `extract_barcodes`: `const1`/`const2`/`const3` offsets, the `bend < bstart+5 or bend > bstart+15`
+  rejection, `XXXXXXXXXX` for failures, `"XXX"` for a zero-length genomic part.
+- `template_counts`: soft-clip rejection before the mapped counters, `XXXXXXXXXX` skipped after
+  them, the flag whitelist `{0, 16, 81, 83, 97, 99}`, proper pairs `{83, 99}`, improper `{81, 97}`,
+  `strand, delta = 'F', -2` and `'R', readlen`, TA call at `pos = i + 1`, and the dedup key
+  `(strand, signed TLEN, barcode)`.
+
+Known differences:
+
+| # | Difference | Consequence |
+| --- | --- | --- |
+| 1 | `--mm` defaults to 1 here; `tpp -protocol Sassetti` sets `mm1 = 100` | Not comparable default-for-default. At `mm1 = 100` the `const1` anchor degenerates to index 0, so only `const2` need match exactly: R2 barcode pass rate 21.5% -> 48.8% of trimmed, and 4.7% of reads are trimmed at offset 0 with no prefix present, sending untrimmed sequence to bwa. Also note the UMI it then reports is taken from a fixed offset 19 rather than from the true `const1` end, so it is shifted when `const1` is miscalled. Pass `--mm 100` to match, or `-mismatches 1` to `tpp`. |
+| 2 | `minReadLen` is hardcoded to 20; upstream exposes `-minReadLen` | Only matters if that flag is used. Sassetti default is 20 either way. |
+| 3 | `--allow-improper` omits upstream's 2 kb fragment-size cap on flags 81/97 | Default paths are identical, since both drop improper pairs. With the flag, this keeps pairs upstream would reject. |
+| 4 | R1/R2 are paired by file order, with no header check; upstream runs `fix_paired_headers_for_bwa` | Faster and correct for lockstep FASTQ pairs. A de-synchronised pair would be silently mispaired here, where upstream would fail. |
+| 5 | Single replicon only | Gated in `run_tnseq_pipeline.sh`, which falls back to official `tpp` when the reference has more than one contig. |
+
+Difference 1 is the one that matters for a Sassetti run, and it is in the same part of the parse as
+the chemistry problem described above.
