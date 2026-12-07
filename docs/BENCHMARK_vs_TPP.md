@@ -2,6 +2,11 @@
 
 Independent re-run, 2026-12-07. Everything below was measured, not projected.
 
+![Benchmark: fast_tpp vs official TRANSIT tpp](benchmark_vs_tpp.png)
+
+*Regenerate with `python3 tools/make_benchmark_figure.py` (needs matplotlib and the `.wig`
+outputs of both tools).*
+
 ## Method
 
 | | |
@@ -117,6 +122,48 @@ the mapped reads, which is inflated UMI diversity rather than better sensitivity
 the UMI is cut from a fixed offset instead of from the real `const1` end, so it is shifted whenever
 `const1` is miscalled. Do not use it for quantification.
 
+## Replication on a second sample
+
+Everything above is one control sample. The same comparison on 2,000,000 pairs of a **challenged**
+sample reproduces every finding:
+
+| | control sample | challenged sample |
+| --- | --- | --- |
+| trimmed pairs compared read by read | 1,847,014 | 1,796,379 |
+| R1 genomic / R2 genomic / UMI mismatches | **0 / 0 / 0** | **0 / 0 / 0** |
+| 3.3.20 rule on `tpp`'s SAM vs `fast_tpp` | **identical** (231,769 templates, 0 sites differ) | **identical** (213,430 templates, 0 sites differ) |
+| vs `tpp` 3.3.10: Pearson r | 0.99999523 | 0.99999788 |
+| vs `tpp` 3.3.10: template gap | 0.354% | 0.176% |
+| supplementary alignments double-counted by 3.3.10 | 1,735 | 674 |
+
+The size of the gap tracks the number of supplementary alignments in that sample, which is what the
+explanation predicts.
+
+## How much validation is enough?
+
+Across both samples the extraction layer was compared **exhaustively**, read by read, over
+**3,643,393** reads with **zero** mismatches. By the rule of three that bounds any residual
+per-read defect at **p <= 8.2e-7**, i.e. fewer than 1 read in 1.2 million. At a 370M-pair sample that
+is at most a few hundred reads, well under 0.001% of templates.
+
+More importantly, the counting comparison is **not statistical**. Feeding `tpp`'s own SAM through
+3.3.20's rule and getting a byte-identical `.wig` is a deterministic check on the shared input: it
+removes the aligner, the depth and the sample as variables. A larger subset cannot strengthen a
+result that is already exact.
+
+Two things a 2M-pair subset genuinely does *not* settle, and neither is a parity question:
+
+1. **Behaviour at jackpot depth.** The deepest site here holds ~7,500 templates; the full sample
+   reaches ~112,000 reads at one site. That is a memory and UMI-saturation question, not a
+   correctness one, and the full pipeline has already run at that depth.
+2. **The size of the `--r2-relaxed` gain on the real dataset.** The +2.9% TA sites is a
+   subset-level number. Only a full-depth run over all samples settles what recovery does to
+   saturation, and that run needs `fast_tpp` alone, so it costs CPU and no disk.
+
+Running official `tpp` at full depth is not an option on the hardware this targets: ~740 GB of
+scratch per sample against 425 GB free. The benchmark would be limited by the very constraint it
+documents.
+
 ## Summary
 
 - Extraction is exactly equivalent, read by read.
@@ -125,3 +172,5 @@ the UMI is cut from a fixed offset instead of from the real `const1` end, so it 
 - 7.1x faster on 8 threads, and scratch disk goes from ~740 GB per sample to a few megabytes.
 - `--r2-relaxed` recovers 3.9x the mapped reads lost to the unstaggered R2 adapter, without
   changing the number of clones detected.
+- Replicated on a second sample; extraction compared read by read over 3.64M reads, zero
+  mismatches.
