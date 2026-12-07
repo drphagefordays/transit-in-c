@@ -151,11 +151,26 @@ Known differences:
 
 | # | Difference | Consequence |
 | --- | --- | --- |
-| 1 | `--mm` defaults to 1 here; `tpp -protocol Sassetti` sets `mm1 = 100` | Not comparable default-for-default. At `mm1 = 100` the `const1` anchor degenerates to index 0, so only `const2` need match exactly: R2 barcode pass rate 21.5% -> 48.8% of trimmed, and 4.7% of reads are trimmed at offset 0 with no prefix present, sending untrimmed sequence to bwa. Also note the UMI it then reports is taken from a fixed offset 19 rather than from the true `const1` end, so it is shifted when `const1` is miscalled. Pass `--mm 100` to match, or `-mismatches 1` to `tpp`. |
-| 2 | `minReadLen` is hardcoded to 20; upstream exposes `-minReadLen` | Only matters if that flag is used. Sassetti default is 20 either way. |
-| 3 | `--allow-improper` omits upstream's 2 kb fragment-size cap on flags 81/97 | Default paths are identical, since both drop improper pairs. With the flag, this keeps pairs upstream would reject. |
-| 4 | R1/R2 are paired by file order, with no header check; upstream runs `fix_paired_headers_for_bwa` | Faster and correct for lockstep FASTQ pairs. A de-synchronised pair would be silently mispaired here, where upstream would fail. |
-| 5 | Single replicon only | Gated in `run_tnseq_pipeline.sh`, which falls back to official `tpp` when the reference has more than one contig. |
+| 1 | `minReadLen` is hardcoded to 20; TRANSIT 3.3.20 exposes `-minReadLen` (3.3.10 hardcodes it too) | Only matters if that flag is used. The Sassetti default is 20 either way. |
+| 2 | `--allow-improper` omits 3.3.20's 2 kb fragment-size cap on flags 81/97 | Default paths are identical, since both drop improper pairs. With the flag, this keeps pairs upstream would reject. |
+| 3 | R1/R2 are paired by file order, with no header check; upstream runs `fix_paired_headers_for_bwa` | Faster and correct for lockstep FASTQ pairs. A de-synchronised pair would be silently mispaired here, where upstream would fail. |
+| 4 | Single replicon only | Gated in `run_tnseq_pipeline.sh`, which falls back to official `tpp` when the reference has more than one contig. |
 
-Difference 1 is the one that matters for a Sassetti run, and it is in the same part of the parse as
-the chemistry problem described above.
+None of these affects a default single-replicon Sassetti run. Measured agreement, including the one
+real counting difference against the PyPI build, is in [`BENCHMARK_vs_TPP.md`](BENCHMARK_vs_TPP.md).
+
+### A note on `mm1`, and a correction
+
+`set_sassetti_defaults` appears to set `mm1 = 100`, which would remove the `const1` requirement
+almost entirely. It never takes effect: `set_attributes` is called with `override=False`, which
+assigns only attributes the object does not already have, and `initialize_globals` has already set
+`vars.mm1 = 1`. The Sassetti `mm1 = 100` is dead code. Verified empirically: `tpp -protocol
+Sassetti` with no `-mismatches` produces results identical to `-mismatches 1` (1,847,014 trimmed,
+388,058 mapped, 232,592 templates on the 2M-pair subset). So this tool's `--mm 1` default is the
+correct match for upstream, and an earlier revision of these docs was wrong to say otherwise.
+
+For the record, `--mm 100` *is* accepted here, and it is a bad idea for quantification: it yields
+515,135 templates from 854,243 mapped reads, against 479,002 templates from 1,505,650 mapped reads
+under `--r2-relaxed`. More templates from half the reads is not better sensitivity, it is inflated
+UMI diversity, because at `mm1 = 100` the UMI is cut from a fixed offset rather than from the real
+`const1` end and is therefore shifted whenever `const1` is miscalled.

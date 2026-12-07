@@ -18,16 +18,13 @@ This repository builds directly on — and is designed to feed seamlessly into �
 template deduplication rules, outputting standard `.wig`, `.counts`, and `.tn_stats` files for
 downstream statistical analysis with official `transit` (`resampling`, `utest`, `pathway_enrichment`).
 
-> **Match `--mm` to the `tpp` run you are comparing against.** Parity holds at equal mismatch
-> tolerance. It does *not* hold at each tool's own default: `fast_tpp` defaults to `--mm 1`
-> (upstream's `initialize_globals` default), whereas `tpp -protocol Sassetti` calls
-> `set_sassetti_defaults`, which sets `mm1 = 100`. At 100, upstream's `mmfind1` mismatch scan
-> returns index 0 for any query it cannot match exactly, so the `const1` anchor effectively
-> disappears and only `const2` must match exactly. Measured on 60,000 real read pairs, that moves
-> the R2 barcode pass rate from 21.5% to 48.8% of trimmed reads, and trims 4.7% of reads at
-> offset 0 with no prefix actually present. Pass `--mm 100` to `fast_tpp` to reproduce the
-> protocol-default behaviour, or `-mismatches 1` to `tpp` to reproduce the table below.
-> See [`docs/R2_UMI_RECOVERY.md`](docs/R2_UMI_RECOVERY.md#parity-with-upstream-tpp).
+> **Benchmarked against official `tpp` on 2,000,000 real read pairs.** The extraction layer is
+> bit-for-bit identical (all 1,847,014 trimmed pairs: R1 genomic, R2 genomic and UMI, zero
+> mismatches), and applying TRANSIT 3.3.20's `template_counts` rule to official `tpp`'s own SAM
+> reproduces this tool's `.wig` exactly (0 of 91,240 sites differ). Against the `tpp` currently on
+> PyPI (3.3.10) the agreement is r = 0.99999523 with 0.35% fewer templates here, because 3.3.10's
+> flag test counts supplementary alignments that 3.3.20's explicit whitelist excludes.
+> Full table and method: [`docs/BENCHMARK_vs_TPP.md`](docs/BENCHMARK_vs_TPP.md).
 
 ---
 
@@ -47,9 +44,8 @@ Original Python TPP was engineered for HiSeq/NextSeq datasets of ~5–20 million
 
 ### Validated Parity & Benchmark (200,000 Real *M. abscessus* ATCC 19977 Read Pairs)
 
-Head-to-head validation against official TRANSIT v3.3.20 `tpp`
-(`-protocol Sassetti -bwa-alg mem -flags "-t 16"`, with `mm1 = 1` on both sides; see the note above
-on the protocol default):
+Head-to-head validation against official TRANSIT `tpp` (`-protocol Sassetti -bwa-alg mem`). An
+independent re-run on 2M read pairs is in [`docs/BENCHMARK_vs_TPP.md`](docs/BENCHMARK_vs_TPP.md):
 
 | Metric | Official Python `tpp` | Streaming C++ `fast_tpp` |
 | :--- | :---: | :---: |
