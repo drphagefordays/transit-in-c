@@ -2,6 +2,7 @@
 //
 // Usage:
 //   fast_tpp extract --r1 R1.fastq.gz --r2 R2.fastq.gz --stats-tmp stats.tsv [--maxreads N] [--prefix SEQ] [--mm 1] [--window 0,20]
+//                    [--r2-relaxed [--umi-len 9] [--const2-mm 2]]
 //     | bwa mem -p -t <threads> <ref.fna> -
 //     | fast_tpp count --ref <ref.fna> --stats-tmp stats.tsv --output <out_prefix> --r1 <R1> --r2 <R2> [--allow-improper]
 //
@@ -12,6 +13,16 @@
 //   - UMI embedded in FASTA read name (>idx|barcode) -> eliminates 75 GB barcode dict & 780 GB disk intermediates
 //   - Exact SAM filter (no 'S' in CIGAR, flags 83/99 or improper if enabled, F=-2 / R=+readlen)
 //   - On-the-fly unique (strand, tlen, barcode) deduplication at genomic TA sites -> .wig, .counts, .tn_stats
+//
+// Opt-in extension (NOT part of TPP; default behaviour is byte-identical to the above):
+//   --r2-relaxed  R2 begins with the invariant const1 adapter and is not staggered, so on 2-colour
+//                 SBS (NovaSeq X) those first ~21 cycles are monotemplate and systematically
+//                 miscalled (T->C, G->A; Q 18-25 vs Q 35-40 in the UMI that follows). TPP's
+//                 <=1-mismatch const1 rule then rejects the majority of R2 reads, which are
+//                 barcoded XXXXXXXXXX and dropped, capping mapped_reads at ~15% of total reads.
+//                 With --r2-relaxed, a const1 failure falls back to anchoring on const2
+//                 (<= --const2-mm mismatches) and taking the --umi-len nt immediately before it as
+//                 the UMI. See docs/R2_UMI_RECOVERY.md for the measurements.
 
 #include <zlib.h>
 #include <algorithm>
@@ -108,6 +119,9 @@ static int cmd_extract(int argc, char** argv) {
     int mm1 = 1;
     int win_p = 0, win_q = 20;
     int64_t maxreads = -1;
+    bool r2_relaxed = false;   // fallback R2 parse anchored on const2 only (low-diversity R2 miscalls const1)
+    int umi_len = 9;
+    int const2_mm = 2;
 
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
@@ -117,6 +131,9 @@ static int cmd_extract(int argc, char** argv) {
         else if (arg == "--prefix" && i + 1 < argc) prefix = argv[++i];
         else if (arg == "--mm" && i + 1 < argc) mm1 = std::atoi(argv[++i]);
         else if (arg == "--maxreads" && i + 1 < argc) maxreads = std::atoll(argv[++i]);
+        else if (arg == "--r2-relaxed") r2_relaxed = true;
+        else if (arg == "--umi-len" && i + 1 < argc) umi_len = std::atoi(argv[++i]);
+        else if (arg == "--const2-mm" && i + 1 < argc) const2_mm = std::atoi(argv[++i]);
         else if (arg == "--window" && i + 1 < argc) {
             std::string w = argv[++i];
             auto comma = w.find(',');
@@ -160,6 +177,7 @@ static int cmd_extract(int argc, char** argv) {
     int64_t tot_tgtta = 0;
     int64_t nprimer = 0, nvector = 0, nadapter = 0, misprimed = 0;
     int64_t sum_r1_len = 0, sum_r2_len = 0;
+    int64_t r2_strict_ok = 0, r2_relaxed_ok = 0;
     int read_length = 0;
 
     std::string r1, r2;
@@ -207,7 +225,22 @@ static int cmd_extract(int argc, char** argv) {
                 if (c2 != -1 && c2 - g2start > 20) g2end = c2;
 
                 std::string barcode, genomic2;
-                if (a2 == -1 || bend < bstart + 5 || bend > bstart + 15) {
+                bool strict_fail = (a2 == -1 || bend < bstart + 5 || bend > bstart + 15);
+                if (strict_fail && r2_relaxed) {
+                    // const1 is read in the first ~21 R2 cycles, which are monotemplate and
+                    // systematically miscalled (T->C, G->A) on 2-colour SBS. Anchor on const2,
+                    // which follows the UMI and is read after cluster calibration recovers.
+                    int b3 = mmfind1(r2, std::min(r2len, umi_len + 10 + 30 + nconst2), const2, nconst2, const2_mm);
+                    if (b3 >= umi_len + 10) {
+                        bstart = b3 - umi_len; bend = b3; g2start = b3 + nconst2; g2end = r2len;
+                        if (c2 != -1 && c2 - g2start > 20) g2end = c2;
+                        strict_fail = false;
+                        ++r2_relaxed_ok;
+                    }
+                } else if (!strict_fail) {
+                    ++r2_strict_ok;
+                }
+                if (strict_fail) {
                     barcode = "XXXXXXXXXX";
                     genomic2 = "XXXXXXXXXX";
                 } else {
@@ -260,7 +293,9 @@ static int cmd_extract(int argc, char** argv) {
            << "misprimed\t" << misprimed << "\n"
            << "read_length\t" << read_length << "\n"
            << "sum_r1_len\t" << sum_r1_len << "\n"
-           << "sum_r2_len\t" << sum_r2_len << "\n";
+           << "sum_r2_len\t" << sum_r2_len << "\n"
+           << "r2_strict_ok\t" << r2_strict_ok << "\n"
+           << "r2_relaxed_ok\t" << r2_relaxed_ok << "\n";
     }
     std::rename(tmp_part.c_str(), stats_tmp.c_str());
     std::fflush(stdout);

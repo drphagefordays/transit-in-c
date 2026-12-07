@@ -50,6 +50,25 @@ Because each sample requires almost no scratch disk and only a few gigabytes of 
 
 ---
 
+## Known Chemistry Caveat: R2 UMI Recovery (`--r2-relaxed`)
+
+The Sassetti R2 construct begins with the invariant `const1` adapter and is not staggered. On
+2-colour SBS chemistry (NovaSeq X) those first ~21 cycles are monotemplate and systematically
+miscalled, so TPP's `<= 1` mismatch `const1` rule rejects the majority of R2 reads, which are
+barcoded `XXXXXXXXXX` and dropped. `mapped_reads` then stalls near 15% of total reads even though
+>93% of reads carry a valid Himar1 prefix. This is upstream TPP behaviour, faithfully reproduced
+here, not a porting bug.
+
+`fast_tpp extract --r2-relaxed` falls back to anchoring on `const2` when `const1` fails. Without
+the flag, output is byte-identical to plain TPP. On 2M real read pairs it lifts usable-UMI pairs
+from 413k to 1.615M (22% -> 87% of trimmed) and mean R2 genomic length from 28 to 89 bp. An
+aligner-free check (`tools/ta_site_probe.cpp`) shows the recovered pairs are as concordant as the
+retained ones (88% vs 90%), and that recovery adds template depth rather than clones (+3% TA sites).
+
+Measurements, caveats, and the UMI-diversity footnote: [`docs/R2_UMI_RECOVERY.md`](docs/R2_UMI_RECOVERY.md).
+
+---
+
 ## Pipeline Overview
 
 1. **FastQC (concurrent background workers):** Runs per-FASTQ quality reports in parallel without blocking alignment.
