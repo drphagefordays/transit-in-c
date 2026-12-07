@@ -1,0 +1,37 @@
+# Private lab docs, papers, and internal handoff notes
+*.docx
+*.pdf
+tpp.cfg
+pipeline/HANDOFF.md
+
+# Raw data, logs, and run-specific outputs
+results_*/
+*.fastq
+*.fastq.gz
+*.fq
+*.fq.gz
+*.sam
+*.bam
+*.wig
+*.counts
+*.tn_stats
+*.log
+pipeline_master.log
+pipeline_status.txt
+run_download_and_pipeline.sh
+samples.tsv
+
+# Large regenerated reference / index files
+*.bwt
+*.pac
+*.ann
+*.amb
+*.sa
+go-basic.obo
+
+# Compiled binaries & Python caches
+fast_tpp
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
