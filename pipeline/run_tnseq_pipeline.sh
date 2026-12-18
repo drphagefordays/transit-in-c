@@ -140,13 +140,20 @@ run_tpp_sample() {
   if [[ -x "$FAST_TPP_BIN" && "$PROTOCOL" == "Sassetti" && "$BWA_ALG" == "mem" && "$N_CONTIGS" -eq 1 && -n "$r2" ]]; then
     local stats_tmp="${final_prefix}.extract_stats.tmp"
     echo "[RUN fast_tpp] ${sid}: streaming ${r1} + ${r2} -> bwa mem -p -t ${BWA_THREADS} -> ${wig_file}"
-    (
+    rm -f "$stats_tmp"
+    if ! (
       set -o pipefail
       "$FAST_TPP_BIN" extract --r1 "$r1" --r2 "$r2" --stats-tmp "$stats_tmp" \
         | "$BWA_BIN" mem -p -t "$BWA_THREADS" "$REF" - \
         | "$FAST_TPP_BIN" count --ref "$REF" --stats-tmp "$stats_tmp" \
             --output "$final_prefix" --r1 "$r1" --r2 "$r2" --bwa-flags "-t ${BWA_THREADS}"
-    ) > "$log_file" 2>&1
+    ) > "$log_file" 2>&1; then
+      # Never leave a .wig behind from a failed run: its presence makes reruns skip the sample.
+      rm -f "$stats_tmp" "${final_prefix}.wig" "${final_prefix}.counts" "${final_prefix}.tn_stats" \
+            "${final_prefix}.wig.tmp" "${final_prefix}.counts.tmp" "${final_prefix}.tn_stats.tmp"
+      echo "[FAIL fast_tpp] ${sid}: see ${log_file}" >&2
+      return 1
+    fi
     rm -f "$stats_tmp"
     echo "[DONE fast_tpp] ${sid}: ${wig_file}"
     return 0

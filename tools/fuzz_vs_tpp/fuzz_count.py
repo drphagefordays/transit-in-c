@@ -35,7 +35,9 @@ for i in range(N):
 open(f"{wd}/in.sam","w").write("\n".join(lines)+"\n")
 with open(f"{wd}/bc","w") as f:
     for k,v in bcmap.items(): f.write(f">{k}\n{v}\n")
-open(f"{wd}/st","w").write("tot_reads\t1\ntot_tgtta\t1\n")
+# count checks extract's tot_tgtta against the primary R1 records it sees (flag 0x40, not 0x900)
+n_primary_r1=sum(1 for l in lines if not l.startswith("@") and (int(l.split("\t")[1])&0x40) and not (int(l.split("\t")[1])&0x900))
+open(f"{wd}/st","w").write(f"tot_reads\t{N}\ntot_tgtta\t{n_primary_r1}\n")
 args=[binp,"count","--ref",f"{wd}/ref.fna","--stats-tmp",f"{wd}/st","--output",f"{wd}/c"]+(["--allow-improper"] if improper else [])
 subprocess.run(args,stdin=open(f"{wd}/in.sam"),capture_output=True,check=True)
 v=types.SimpleNamespace(num_replicons=1,transposon="Himar1",allow_improper=improper,proper_read_pairs=0,improper_read_pairs=0)

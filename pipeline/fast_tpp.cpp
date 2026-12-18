@@ -63,7 +63,7 @@ static int mmfind1(const std::string& G, int n, const char* H, int m, int max_mm
 
 class FastqReader {
 public:
-    explicit FastqReader(const std::string& path) {
+    explicit FastqReader(const std::string& path) : path_(path) {
         fp_ = gzopen(path.c_str(), "rb");
         if (!fp_) {
             std::cerr << "Error: cannot open " << path << "\n";
@@ -76,22 +76,45 @@ public:
     ~FastqReader() {
         if (fp_) gzclose(fp_);
     }
-    bool next_seq(std::string& seq) {
-        std::string tmp;
-        if (!readline(tmp)) return false; // @header
-        if (!readline(seq)) return false; // sequence
-        if (!readline(tmp)) return false; // +
-        if (!readline(tmp)) return false; // quality
+    // Reads one 4-line record. Returns false only at a clean end of file; exits on a
+    // corrupt/truncated .gz, a partial final record, or a malformed record.
+    bool next_seq(std::string& seq, std::string& id) {
+        if (!readline(hdr_)) return false; // clean EOF between records
+        if (hdr_.empty() || hdr_[0] != '@') die("malformed FASTQ record (header does not start with '@')");
+        if (!readline(seq) || !readline(tmp_) || !readline(qual_)) die("truncated FASTQ record at end of file");
+        if (tmp_.empty() || tmp_[0] != '+') die("malformed FASTQ record (separator line does not start with '+')");
+        ++nrec_;
+        // Read ID: header up to first whitespace, minus a trailing /1 or /2
+        size_t e = hdr_.find_first_of(" \t");
+        if (e == std::string::npos) e = hdr_.size();
+        if (e >= 3 && hdr_[e - 2] == '/' && (hdr_[e - 1] == '1' || hdr_[e - 1] == '2')) e -= 2;
+        id.assign(hdr_, 1, e - 1);
         return true;
     }
+    const std::string& path() const { return path_; }
+    int64_t records() const { return nrec_; }
 private:
+    [[noreturn]] void die(const char* what) const {
+        std::cerr << "Error: " << path_ << ": " << what << " (after " << nrec_ << " complete records)\n";
+        std::exit(1);
+    }
+    void check_gz_error() const {
+        int err = Z_OK;
+        const char* msg = gzerror(fp_, &err);
+        if (err != Z_OK) {
+            std::cerr << "Error: " << path_ << ": gzip read failed: " << (msg ? msg : "unknown error")
+                      << " (after " << nrec_ << " complete records; file truncated or corrupt?)\n";
+            std::exit(1);
+        }
+    }
     bool readline(std::string& out) {
         out.clear();
         while (true) {
             if (pos_ >= len_) {
                 len_ = gzread(fp_, buf_.data(), static_cast<unsigned>(buf_.size()));
                 pos_ = 0;
-                if (len_ <= 0) return !out.empty();
+                if (len_ < 0) { check_gz_error(); die("gzip read failed"); }
+                if (len_ == 0) { check_gz_error(); return !out.empty(); }
             }
             const char* start = buf_.data() + pos_;
             const char* nl = static_cast<const char*>(std::memchr(start, '\n', static_cast<size_t>(len_ - pos_)));
@@ -107,6 +130,8 @@ private:
             }
         }
     }
+    std::string path_, hdr_, tmp_, qual_;
+    int64_t nrec_ = 0;
     gzFile fp_ = nullptr;
     std::vector<char> buf_;
     int pos_ = 0;
@@ -165,6 +190,9 @@ static int cmd_extract(int argc, char** argv) {
     const std::string himar1_full = "ACTTATCAGCCAACCTGTTA";
     const std::string himar1_short = "ACTTATCAGCCAACC";
 
+    // Drop any stats left by an earlier run, so count can never pair this stream with stale stats.
+    std::remove(stats_tmp.c_str());
+
     FastqReader fq1(r1_path);
     FastqReader fq2(r2_path);
 
@@ -180,11 +208,25 @@ static int cmd_extract(int argc, char** argv) {
     int64_t r2_strict_ok = 0, r2_relaxed_ok = 0;
     int read_length = 0;
 
-    std::string r1, r2;
+    std::string r1, r2, id1, id2;
     std::string out_chunk;
     out_chunk.reserve(1 << 20);
 
-    while (fq1.next_seq(r1) && fq2.next_seq(r2)) {
+    while (true) {
+        const bool ok1 = fq1.next_seq(r1, id1);
+        const bool ok2 = fq2.next_seq(r2, id2);
+        if (ok1 != ok2) {
+            const FastqReader& shorter = ok1 ? fq2 : fq1;
+            std::cerr << "Error: R1 and R2 have different numbers of reads: " << shorter.path()
+                      << " ended after " << shorter.records() << " records but its mate file continues\n";
+            return 1;
+        }
+        if (!ok1) break;
+        if (id1 != id2) {
+            std::cerr << "Error: R1/R2 out of sync at record " << (tot_reads + 1) << ": '" << id1
+                      << "' vs '" << id2 << "'\n";
+            return 1;
+        }
         if (tot_reads == 0) read_length = static_cast<int>(r1.size());
         ++tot_reads;
         if (tot_reads % 10000000 == 0) {
@@ -399,6 +441,7 @@ static int cmd_count(int argc, char** argv) {
     std::cin.tie(nullptr);
 
     int64_t r1_mapped = 0, r2_mapped = 0, proper_pairs = 0, improper_pairs = 0, mapped = 0;
+    int64_t primary_r1 = 0;  // one per pair sent by extract; checked against its tot_tgtta below
     std::string line;
     while (std::getline(std::cin, line)) {
         if (line.empty() || line[0] == '@') continue;
@@ -423,10 +466,12 @@ static int cmd_count(int argc, char** argv) {
         }
         if (col < 10) continue;
 
+        int flag = std::atoi(f[1]);
+        if ((flag & 0x40) && !(flag & 0x900)) ++primary_r1;
+
         // Check soft-clip 'S' in CIGAR (field 5)
         if (std::memchr(f[5], 'S', static_cast<size_t>(flen[5])) != nullptr) continue;
 
-        int flag = std::atoi(f[1]);
         bool is_r1 = (flag & 0x40) != 0;
         bool r1_unmapped = (flag & 0x4) != 0;
         bool r2_unmapped = (flag & 0x8) != 0;
@@ -473,18 +518,32 @@ static int cmd_count(int argc, char** argv) {
         }
     }
 
-    if (mapped == 0) {
-        std::cerr << "Error: BWA was unable to map any reads to the genome.\n";
-        return 1;
-    }
-
-    // Load extraction stats
+    // Load extraction stats and check the stream was complete: extract writes its stats only after
+    // emitting every pair, and bwa mem emits exactly one primary R1 record per pair. A missing stats
+    // file or a count mismatch means extract or bwa died mid-stream (or the stats are stale).
     std::unordered_map<std::string, int64_t> est;
     if (!stats_tmp.empty()) {
         std::ifstream sf(stats_tmp);
+        if (!sf) {
+            std::cerr << "Error: extraction stats " << stats_tmp << " not found; fast_tpp extract did not finish. No output written.\n";
+            return 1;
+        }
         std::string k;
         int64_t v;
         while (sf >> k >> v) est[k] = v;
+        if (est.find("tot_tgtta") == est.end() || est["tot_tgtta"] != primary_r1) {
+            std::cerr << "Error: incomplete alignment stream: extract sent "
+                      << (est.count("tot_tgtta") ? std::to_string(est["tot_tgtta"]) : std::string("?"))
+                      << " pairs but " << primary_r1 << " primary R1 records arrived. No output written.\n";
+            return 1;
+        }
+    } else {
+        std::cerr << "Warning: no --stats-tmp given; cannot verify the alignment stream is complete.\n";
+    }
+
+    if (mapped == 0) {
+        std::cerr << "Error: BWA was unable to map any reads to the genome.\n";
+        return 1;
     }
 
     // Write .counts and .wig
@@ -497,8 +556,10 @@ static int cmd_count(int argc, char** argv) {
     std::string r1_base = r1_path.substr(r1_path.find_last_of("/\\") + 1);
     std::string r2_base = r2_path.substr(r2_path.find_last_of("/\\") + 1);
 
-    std::ofstream cf(counts_path);
-    std::ofstream wf(wig_path);
+    // Write to .tmp and rename on success, so an interrupted run never leaves a final-looking file.
+    const std::string tmp_sfx = ".tmp";
+    std::ofstream cf(counts_path + tmp_sfx);
+    std::ofstream wf(wig_path + tmp_sfx);
     cf << "coord\tFwd_Rd_Ct\tFwd_Templ_Ct\tRev_Rd_Ct\tRev_Templ_Ct\tTot_Rd_Ct\tTot_Templ_Ct\n";
     wf << "# Generated by fast_tpp from " << r1_base << " and " << r2_base << "\n";
     wf << "variableStep chrom=" << fi << "\n";
@@ -527,7 +588,7 @@ static int cmd_count(int argc, char** argv) {
             nz_rc.push_back(static_cast<double>(tot_r));
             nz_tc.push_back(static_cast<double>(tot_u));
         }
-        if (static_cast<int64_t>(tot_u) > max_tc) {
+        if (static_cast<int64_t>(tot_u) >= max_tc) {  // last of tied maxima, as TPP's stable sort
             max_tc = tot_u;
             max_coord = st.coord;
         }
@@ -555,7 +616,7 @@ static int cmd_count(int argc, char** argv) {
     char tbuf[64];
     std::strftime(tbuf, sizeof(tbuf), "%m/%d/%Y %H:%M:%S", std::localtime(&now));
 
-    std::ofstream sf(stats_path);
+    std::ofstream sf(stats_path + tmp_sfx);
     sf << "# title: Tn-Seq Pre-Processor (fast_tpp streaming)\n"
        << "# date: " << tbuf << "\n"
        << "# transposon type: Himar1\n"
@@ -601,6 +662,22 @@ static int cmd_count(int argc, char** argv) {
        << "# read_length: " << est["read_length"] << " bp\n"
        << "# mean_R1_genomic_length: " << std::fixed << std::setprecision(1) << mean_r1 << " bp\n"
        << "# mean_R2_genomic_length: " << std::fixed << std::setprecision(1) << mean_r2 << " bp\n";
+
+    cf.close(); wf.close(); sf.close();
+    if (!cf || !wf || !sf) {
+        std::cerr << "Error: failed writing outputs for " << out_prefix << "\n";
+        std::remove((counts_path + tmp_sfx).c_str());
+        std::remove((wig_path + tmp_sfx).c_str());
+        std::remove((stats_path + tmp_sfx).c_str());
+        return 1;
+    }
+    // .wig last: the pipeline treats its presence as "sample done"
+    if (std::rename((counts_path + tmp_sfx).c_str(), counts_path.c_str()) != 0 ||
+        std::rename((stats_path + tmp_sfx).c_str(), stats_path.c_str()) != 0 ||
+        std::rename((wig_path + tmp_sfx).c_str(), wig_path.c_str()) != 0) {
+        std::cerr << "Error: could not rename outputs into place for " << out_prefix << "\n";
+        return 1;
+    }
 
     std::cerr << "[fast_tpp count] Done: mapped=" << mapped << ", templates=" << total_tc
               << ", TAs_hit=" << tas_hit << "/" << sites.size() << " (" << std::fixed << std::setprecision(1)
